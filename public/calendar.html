@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <title>Tenant Calendar</title>
+<link rel="stylesheet" href="/ui/vendor/fullcalendar/fc-core.css" />
+<link rel="stylesheet" href="/ui/vendor/fullcalendar/fc-daygrid.css" />
+<link rel="stylesheet" href="/ui/vendor/fullcalendar/fc-timegrid.css" />
+
+<script src="vendor/fullcalendar/index.global.min.js"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; }
+    header { display:flex; gap:8px; padding:10px; border-bottom:1px solid #e5e7eb; align-items:center; }
+    header input, header select, header button { padding:6px 8px; }
+    #calendar { height: calc(100vh - 52px); }
+  </style>
+</head>
+<body>
+  <header>
+    <label>Email <input id="email" size="20" /></label>
+  <label>Password <input id="password" type="password" size="10" /></label>
+  <button id="login">로그인</button>
+
+    <label>Token <input id="token" size="40" placeholder="Bearer 토큰" type="hidden"/></label>
+    <label>Tenant <input id="tenant" size="4" value="1" type="hidden"/></label>
+
+      <label>Tenant
+    <select id="tenantSel">
+      <option value="">(선택)</option>
+    </select>
+  </label>
+
+    <label>Resource
+      <select id="resource">
+        <option value="">(전체)</option>
+      </select>
+    </label>
+    <button id="save">저장</button>
+    <span id="msg" style="margin-left:auto;color:#16a34a;"></span>
+  </header>
+  <div id="calendar"></div>
+
+  <script>
+    const $ = (id)=>document.getElementById(id);
+    const apiBase = location.origin; // 같은 오리진에서 서빙하는 것을 권장
+    // const headers = ()=>({
+    //   'Content-Type': 'application/json',
+    //   'Authorization': 'Bearer ' + $('token').value.trim(),
+    //   'X-Tenant-ID': $('tenant').value.trim()
+    // });
+
+    const headers = () => {
+   const raw = $('token').value.trim();
+    if (!raw) throw new Error('로그인 먼저 해주세요.');
+   // 사용자가 'Bearer '까지 붙여넣어도 정상화
+   const tok = raw.toLowerCase().startsWith('bearer ') ? raw.slice(7).trim() : raw;
+   const tenant = $('tenant').value.trim();
+   if (!tok) throw new Error('토큰이 비어 있습니다. 상단에 토큰 입력 후 “저장”을 눌러주세요.');
+   if (!tenant) throw new Error('Tenant ID가 비어 있습니다.');
+   return {
+     'Content-Type': 'application/json',
+     'Authorization': 'Bearer ' + tok,
+     'X-Tenant-ID': tenant
+   };
+ };
+
+  async function loadMemberships() {
+    const r = await fetch(apiBase + '/me/memberships', { headers: headers() });
+    const txt = await r.text();
+    if (!r.ok) { alert('멤버십 로드 실패: ' + txt); return; }
+    const rows = JSON.parse(txt);
+
+    const sel = $('tenantSel');
+    sel.innerHTML = '<option value="">(선택)</option>';
+    rows.forEach(m => {
+      const opt = document.createElement('option');
+      opt.value = m.tenantId;
+      opt.textContent = `${m.tenantId} — ${m.tenant.name} [${m.role}]`;
+      sel.appendChild(opt);
+    });
+
+    // 기존 저장값 또는 첫 항목 자동 선택
+    const saved = localStorage.getItem('cal_tenant');
+    if (saved && rows.some(m=> String(m.tenantId) === saved)) {
+      sel.value = saved;
+    } else if (rows.length) {
+      sel.value = rows[0].tenantId;
+    }
+    $('tenant').value = sel.value || '';
+
+    await loadResources();
+    refetchAll();
+  }
+
+  async function loadResources() {
+    const r = await fetch(apiBase + '/resources', { headers: headers() });
+    const txt = await r.text();
+    if (!r.ok) { console.error('[resources] HTTP', r.status, txt); alert('리소스 로드 실패: '+txt); return; }
+    const data = JSON.parse(txt);
+    const sel = $('resource');
+    sel.innerHTML = '<option value="">(전체)</option>';
+    data.forEach(x=>{
+      const opt = document.createElement('option');
+      opt.value = x.id; opt.textContent = `${x.id} — ${x.name}`;
+      sel.appendChild(opt);
+    });
+  }
+
+  $('login').onclick = login;
+  $('tenantSel').addEventListener('change', async ()=>{
+    $('tenant').value = $('tenantSel').value;
+    localStorage.setItem('cal_tenant', $('tenant').value);
+    await loadResources();
+    refetchAll();
+  });
+  $('resource').addEventListener('change', ()=> refetchAll());
+
+  // 초기: 저장된 토큰/테넌트 있으면 자동 세팅
+  (function initSaved(){
+    const t = localStorage.getItem('cal_token');
+    const ten = localStorage.getItem('cal_tenant');
+    if (t) $('token').value = t;
+    if (ten) $('tenant').value = ten;
+  })();
+  
+ async function login() {
+    const email = $('email').value.trim();
+    const password = $('password').value;
+    if (!email || !password) { alert('이메일/비밀번호를 입력하세요.'); return; }
+    const r = await fetch(apiBase + '/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type':'application/json' },
+      body: JSON.stringify({ email, password })
+    });
+    const data = await r.json();
+    if (!r.ok) { alert('로그인 실패: ' + (data?.message || r.status)); return; }
+    $('token').value = data.token; // ← 토큰 입력 자동 채움
+    localStorage.setItem('cal_token', data.token);
+    $('msg').textContent = `안녕하세요, ${data.user.displayName}님`;
+    setTimeout(()=> $('msg').textContent='', 2000);
+    await loadMemberships(); // 내 테넌트 목록 가져와서 select 채움
+  }
+
+    // 저장/로딩 (로컬 스토리지)
+    (function loadSaved(){
+      $('token').value = localStorage.getItem('cal_token') || '';
+      $('tenant').value = localStorage.getItem('cal_tenant') || '1';
+    })();
+    $('save').onclick = async () => {
+      localStorage.setItem('cal_token', $('token').value.trim());
+      localStorage.setItem('cal_tenant', $('tenant').value.trim());
+      $('msg').textContent = '저장됨';
+      setTimeout(()=> $('msg').textContent='', 1500);
+        await loadResources();      
+      refetchAll();
+    };
+
+    // 리소스 목록 채우기
+    async function loadResources() {
+    //   const r = await fetch(apiBase + '/resources', { headers: headers() });
+    //   if (!r.ok) { console.warn('resources failed', await r.text()); return; }
+    //   const data = await r.json();
+    const r = await fetch(apiBase + '/resources', { headers: headers() });
+    const txt = await r.text();
+    if (!r.ok) { console.error('[resources] HTTP', r.status, txt); alert('리소스 로드 실패: '+txt); return; }
+    const data = JSON.parse(txt);
+      const sel = $('resource');
+      sel.innerHTML = '<option value="">(전체)</option>';
+      data.forEach(x=>{
+        const opt = document.createElement('option');
+        opt.value = x.id; opt.textContent = `${x.id} — ${x.name}`;
+        sel.appendChild(opt);
+      });
+    }
+    $('resource').addEventListener('change', ()=> refetchAll());
+
+    // FullCalendar
+    let calendar;
+    document.addEventListener('DOMContentLoaded', async function () {
+    //   await loadResources();
+
+      if ($('token').value.trim()) {
+    await loadResources();
+  } else {
+    console.warn('[init] token empty, skip initial load');
+  }
+      const el = document.getElementById('calendar');
+      calendar = new FullCalendar.Calendar(el, {
+        initialView: 'timeGridWeek',
+        timeZone: 'UTC',            // 서버가 UTC 저장이면 맞추기
+        selectable: true,
+        editable: false,            // 이동/리사이즈는 나중에 PATCH 붙이면 true로
+        headerToolbar: {
+          left: 'prev,next today',
+          center: 'title',
+          right: 'dayGridMonth,timeGridWeek,timeGridDay'
+        },
+
+        // 이벤트 소스 (헤더 필요하므로 function 사용)
+        events: async (info, success, failure) => {
+          try {
+            const params = new URLSearchParams({
+              from: info.startStr,
+              to: info.endStr
+            });
+            const rid = $('resource').value;
+            if (rid) params.set('resourceId', rid);
+
+            const r = await fetch(`${apiBase}/bookings/calendar?${params}`, { headers: headers() });
+            if (!r.ok) return failure(await r.text());
+            const items = await r.json();
+            success(items);
+          } catch (e) { failure(e); }
+        },
+
+        // 범위 드래그해 생성
+        select: async (selInfo) => {
+            const viewType = selInfo.view.type;
+    // 월간(dayGrid)에서 드래그하면 Day 뷰로 전환 후 리턴 (여기선 생성하지 않음)
+    if (viewType.startsWith('dayGrid')) {
+      calendar.changeView('timeGridDay', selInfo.startStr);
+      calendar.unselect();
+      return;
+    }
+          const rid = $('resource').value;
+          if (!rid) { alert('먼저 Resource를 선택하세요.'); return; }
+          const title = prompt('예약 제목을 입력하세요:', 'Booking');
+          if (!title) return;
+
+          const body = {
+            resourceId: Number(rid),
+            title,
+            startsAt: selInfo.startStr,
+            endsAt: selInfo.endStr
+          };
+          const r = await fetch(apiBase + '/bookings', {
+            method: 'POST',
+            headers: headers(),
+            body: JSON.stringify(body)
+          });
+          if (!r.ok) {
+            const t = await r.text();
+            alert('생성 실패: ' + t);
+            return;
+          }
+          calendar.refetchEvents();
+        },
+
+        // 이벤트 클릭 → 취소
+        eventClick: async (arg) => {
+          const id = arg.event.id;
+          if (!confirm(`예약 #${id} 을(를) 취소할까요?`)) return;
+          const r = await fetch(`${apiBase}/bookings/${id}/cancel`, {
+            method: 'POST',
+            headers: headers()
+          });
+          if (!r.ok) {
+            const t = await r.text();
+            alert('취소 실패: ' + t);
+            return;
+          }
+          calendar.refetchEvents();
+        },
+      });
+
+      calendar.render();
+    });
+
+    function refetchAll() {
+      if (calendar) calendar.refetchEvents();
+    }
+  </script>
+</body>
+</html>
